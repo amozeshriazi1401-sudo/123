@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">کادرو</string>
+    <string name="app_tagline">استودیو حرفه‌ای ادغام و افکت‌گذاری ویدیو</string>
+    <string name="home_start_new">شروع پروژه جدید</string>
+    <string name="home_start_subtitle">چند ویدیو انتخاب کنید تا با هم ادغام شوند</string>
+    <string name="home_recent_projects">پروژه‌های اخیر</string>
+    <string name="home_exported_videos">خروجی‌های ذخیره‌شده</string>
+    <string name="home_empty_projects">هنوز پروژه‌ای نساخته‌اید</string>
+    <string name="home_empty_projects_hint">با زدن دکمه «شروع پروژه جدید» کلیپ‌ها را انتخاب و با افکت‌های سینمایی ادغام کنید.</string>
+    <string name="home_empty_exports">هنوز ویدیویی خروجی گرفته نشده</string>
+    <string name="tab_projects">پروژه‌ها</string>
+    <string name="tab_exports">خروجی‌ها</string>
+    <string name="action_export">خروجی</string>
+    <string name="action_add_clip">افزودن</string>
+    <string name="action_share">اشتراک‌گذاری</string>
+    <string name="action_save_gallery">ذخیره در گالری</string>
+    <string name="action_delete">حذف</string>
+    <string name="action_cancel">لغو</string>
+    <string name="action_retry_safe">تلاش با 1080p H.264</string>
+</resources>

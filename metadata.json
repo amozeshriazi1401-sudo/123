@@ -1,0 +1,6 @@
+{
+  "name": "کادرو",
+  "description": "استودیو حرفه‌ای ادغام ویدیو، اعمال افکت‌های سینمایی، تنظیم رنگ و سرعت و خروجی با کیفیت بالا",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
