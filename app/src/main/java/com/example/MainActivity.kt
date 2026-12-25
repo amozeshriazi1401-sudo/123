@@ -1,6 +1,10 @@
 package com.example
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -53,6 +57,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.MediaItem
@@ -61,7 +68,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.example.data.AppScreen
 import com.example.data.EditorTab
+import com.example.data.ExportConfig
 import com.example.data.ExportHistoryItem
+import com.example.media.BackgroundProcessingManager
+import com.example.media.MediaProcessingService
 import com.example.media.VideoExportEngine
 import com.example.ui.StudioViewModel
 import com.example.ui.screens.CompressorScreen
@@ -74,26 +84,57 @@ import com.example.ui.theme.KadroTheme
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.OnSurfaceText
 import com.example.ui.theme.SurfaceDark
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
 @OptIn(UnstableApi::class)
 class MainActivity : ComponentActivity() {
+
+    private val pendingOpenScreen = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleNotificationIntent(intent)
         enableEdgeToEdge()
         setContent {
             KadroTheme {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    KadroRootApp()
+                    val targetFromNotif by pendingOpenScreen.collectAsStateWithLifecycle()
+                    KadroRootApp(
+                        notificationTargetExtra = targetFromNotif,
+                        onNotificationTargetConsumed = { pendingOpenScreen.value = null }
+                    )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val target = intent?.getStringExtra(MediaProcessingService.EXTRA_OPEN_SCREEN)
+        if (!target.isNullOrBlank()) {
+            pendingOpenScreen.value = target
+            intent.removeExtra(MediaProcessingService.EXTRA_OPEN_SCREEN)
         }
     }
 }
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun KadroRootApp(viewModel: StudioViewModel = viewModel()) {
+private fun KadroRootApp(
+    notificationTargetExtra: String? = null,
+    onNotificationTargetConsumed: () -> Unit = {},
+    viewModel: StudioViewModel = viewModel()
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val prefs = remember(context) { context.getSharedPreferences("kadro_prefs", Context.MODE_PRIVATE) }
+
     val screen by viewModel.screen.collectAsStateWithLifecycle()
     val activeProject by viewModel.activeProject.collectAsStateWithLifecycle()
     val selectedClipId by viewModel.selectedClipId.collectAsStateWithLifecycle()
@@ -109,9 +150,71 @@ private fun KadroRootApp(viewModel: StudioViewModel = viewModel()) {
     val compressSource by viewModel.compressSource.collectAsStateWithLifecycle()
     val compressConfig by viewModel.compressConfig.collectAsStateWithLifecycle()
     val compressState by viewModel.compressState.collectAsStateWithLifecycle()
+    val activeBackgroundTask by viewModel.activeBackgroundTask.collectAsStateWithLifecycle()
+    val openExportsTabSignal by viewModel.openExportsTabSignal.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingInitialTab by remember { mutableStateOf(EditorTab.CLIP) }
+    var hasNotificationPermission by remember {
+        mutableStateOf(BackgroundProcessingManager.hasNotificationPermission(context))
+    }
+    var pendingActionAfterNotifPrompt by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    LaunchedEffect(notificationTargetExtra) {
+        if (!notificationTargetExtra.isNullOrBlank()) {
+            viewModel.openScreenFromNotification(notificationTargetExtra)
+            onNotificationTargetConsumed()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = BackgroundProcessingManager.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        prefs.edit().putBoolean("notif_asked_once", true).apply()
+        hasNotificationPermission = granted && BackgroundProcessingManager.hasNotificationPermission(context)
+        val after = pendingActionAfterNotifPrompt
+        pendingActionAfterNotifPrompt = null
+        after?.invoke()
+    }
+
+    val requestNotificationPermission: (Boolean) -> Unit = { openSettingsIfAskedBefore ->
+        val alreadyGranted = BackgroundProcessingManager.hasNotificationPermission(context)
+        hasNotificationPermission = alreadyGranted
+        if (!alreadyGranted) {
+            val askedBefore = prefs.getBoolean("notif_asked_once", false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (openSettingsIfAskedBefore && askedBefore) {
+                    BackgroundProcessingManager.openNotificationSettings(context)
+                } else {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            } else {
+                BackgroundProcessingManager.openNotificationSettings(context)
+            }
+        }
+    }
+
+    val runWithNotificationPrompt: (() -> Unit) -> Unit = { action ->
+        val granted = BackgroundProcessingManager.hasNotificationPermission(context)
+        hasNotificationPermission = granted
+        val askedBefore = prefs.getBoolean("notif_asked_once", false)
+        if (!granted && !askedBefore && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pendingActionAfterNotifPrompt = action
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            action()
+        }
+    }
 
     // Zero-permission Android Photo Picker for starting a new multi-video project
     val newProjectPicker = rememberLauncherForActivityResult(
@@ -175,6 +278,13 @@ private fun KadroRootApp(viewModel: StudioViewModel = viewModel()) {
                         projects = savedProjects,
                         exports = exportHistory,
                         isImporting = isImporting,
+                        activeTask = activeBackgroundTask,
+                        hasNotificationPermission = hasNotificationPermission,
+                        openExportsTabSignal = openExportsTabSignal,
+                        onOpenActiveTask = { viewModel.openActiveBackgroundTaskScreen() },
+                        onCancelActiveTask = { BackgroundProcessingManager.cancelActiveTask(context) },
+                        onRequestNotificationPermission = { requestNotificationPermission(true) },
+                        onOpenBatterySettings = { BackgroundProcessingManager.openAppBackgroundSettings(context) },
                         onStartNewProject = { initialTab ->
                             pendingInitialTab = initialTab
                             newProjectPicker.launch(
@@ -221,8 +331,14 @@ private fun KadroRootApp(viewModel: StudioViewModel = viewModel()) {
                         ExportScreen(
                             project = proj,
                             exportState = exportState,
+                            hasNotificationPermission = hasNotificationPermission,
+                            onRequestNotificationPermission = { requestNotificationPermission(true) },
+                            onOpenBatterySettings = { BackgroundProcessingManager.openAppBackgroundSettings(context) },
+                            onContinueInBackground = { viewModel.continueInBackground() },
                             onUpdateConfig = { viewModel.updateExportConfig(it) },
-                            onStartExport = { viewModel.startExport(it) },
+                            onStartExport = { cfg: ExportConfig? ->
+                                runWithNotificationPrompt { viewModel.startExport(cfg) }
+                            },
                             onCancelExport = { viewModel.cancelExport() },
                             onPlayOutput = { viewModel.openExportPreview(it) },
                             onSaveToGallery = { viewModel.saveExportItemToGallery(it) },
@@ -244,13 +360,19 @@ private fun KadroRootApp(viewModel: StudioViewModel = viewModel()) {
                         config = compressConfig,
                         compressState = compressState,
                         isImporting = isImporting,
+                        hasNotificationPermission = hasNotificationPermission,
+                        onRequestNotificationPermission = { requestNotificationPermission(true) },
+                        onOpenBatterySettings = { BackgroundProcessingManager.openAppBackgroundSettings(context) },
+                        onContinueInBackground = { viewModel.continueInBackground() },
                         onPickVideo = {
                             compressVideoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                             )
                         },
                         onUpdateConfig = { viewModel.updateCompressConfig(it) },
-                        onStartCompress = { viewModel.startCompression() },
+                        onStartCompress = {
+                            runWithNotificationPrompt { viewModel.startCompression() }
+                        },
                         onCancelCompress = { viewModel.cancelCompression() },
                         onPlayOutput = { viewModel.openExportPreview(it) },
                         onSaveToGallery = { viewModel.saveExportItemToGallery(it) },

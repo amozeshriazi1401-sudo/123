@@ -71,9 +71,12 @@ import com.example.R
 import com.example.data.EditorTab
 import com.example.data.ExportHistoryItem
 import com.example.data.VideoProject
+import com.example.media.ActiveBackgroundTask
 import com.example.media.MediaMetadataHelper
 import com.example.media.VideoExportEngine
+import com.example.ui.components.ActiveBackgroundTaskBanner
 import com.example.ui.components.GradientActionButton
+import com.example.ui.components.NotificationPermissionBanner
 import com.example.ui.components.LtrText
 import com.example.ui.components.formatDuration
 import com.example.ui.components.formatFileSize
@@ -94,6 +97,13 @@ fun HomeScreen(
     projects: List<VideoProject>,
     exports: List<ExportHistoryItem>,
     isImporting: Boolean,
+    activeTask: ActiveBackgroundTask?,
+    hasNotificationPermission: Boolean,
+    openExportsTabSignal: Int,
+    onOpenActiveTask: () -> Unit,
+    onCancelActiveTask: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onStartNewProject: (EditorTab) -> Unit,
     onOpenCompressor: () -> Unit,
     onOpenProject: (VideoProject) -> Unit,
@@ -103,6 +113,12 @@ fun HomeScreen(
 ) {
     var selectedSection by remember { mutableIntStateOf(0) } // 0 = Projects, 1 = Exports
     val context = LocalContext.current
+
+    LaunchedEffect(openExportsTabSignal) {
+        if (openExportsTabSignal > 0) {
+            selectedSection = 1
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -125,8 +141,29 @@ fun HomeScreen(
                 )
             }
 
+            if (activeTask != null) {
+                item {
+                    ActiveBackgroundTaskBanner(
+                        task = activeTask,
+                        onOpen = onOpenActiveTask,
+                        onCancel = onCancelActiveTask,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            if (!hasNotificationPermission) {
+                item {
+                    NotificationPermissionBanner(
+                        onEnableClick = onRequestNotificationPermission,
+                        onBatterySettingsClick = onOpenBatterySettings,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
             item {
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
                 QuickToolsStrip(
                     onToolClick = onStartNewProject,
                     onOpenCompressor = onOpenCompressor

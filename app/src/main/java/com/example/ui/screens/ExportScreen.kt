@@ -64,6 +64,7 @@ import com.example.media.VideoExportEngine
 import com.example.ui.components.GlowingProgressRing
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.LtrText
+import com.example.ui.components.NotificationPermissionBanner
 import com.example.ui.components.StudioChip
 import com.example.ui.components.formatDuration
 import com.example.ui.components.formatFileSize
@@ -84,6 +85,10 @@ import java.util.Locale
 fun ExportScreen(
     project: VideoProject,
     exportState: ExportUiState,
+    hasNotificationPermission: Boolean,
+    onRequestNotificationPermission: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onContinueInBackground: () -> Unit,
     onUpdateConfig: (ExportConfig) -> Unit,
     onStartExport: (ExportConfig?) -> Unit,
     onCancelExport: () -> Unit,
@@ -385,12 +390,13 @@ fun ExportScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
                             .padding(24.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         GlowingProgressRing(progressPercent = exportState.progressPercent)
-                        Spacer(modifier = Modifier.height(28.dp))
+                        Spacer(modifier = Modifier.height(26.dp))
                         Text(
                             text = exportState.stageTextFa,
                             style = MaterialTheme.typography.headlineSmall,
@@ -399,16 +405,34 @@ fun ExportScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "لطفاً تا پایان عملیات، برنامه را نبندید.",
+                            text = "می‌توانید از برنامه خارج شوید؛ ادغام در پس‌زمینه ادامه دارد و پیشرفت در نوار اعلان نمایش داده می‌شود.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = OnSurfaceMuted,
                             textAlign = TextAlign.Center
                         )
-                        Spacer(modifier = Modifier.height(28.dp))
+                        if (!hasNotificationPermission) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            NotificationPermissionBanner(
+                                onEnableClick = onRequestNotificationPermission,
+                                onBatterySettingsClick = onOpenBatterySettings
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(24.dp))
+                        GradientActionButton(
+                            text = "ادامه در پس‌زمینه",
+                            onClick = onContinueInBackground,
+                            colors = listOf(CyanPrimary, Color(0xFF00B4D8)),
+                            contentColor = ObsidianBg,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("continue_export_background_button")
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
                         OutlinedButton(
                             onClick = onCancelExport,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
+                                .fillMaxWidth()
                                 .height(48.dp)
                                 .testTag("cancel_export_button")
                         ) {

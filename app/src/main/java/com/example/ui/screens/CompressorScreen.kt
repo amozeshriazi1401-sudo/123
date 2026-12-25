@@ -73,6 +73,7 @@ import com.example.media.VideoExportEngine
 import com.example.ui.components.GlowingProgressRing
 import com.example.ui.components.GradientActionButton
 import com.example.ui.components.LtrText
+import com.example.ui.components.NotificationPermissionBanner
 import com.example.ui.components.StudioChip
 import com.example.ui.components.StudioSliderRow
 import com.example.ui.components.formatDuration
@@ -97,6 +98,10 @@ fun CompressorScreen(
     config: CompressConfig,
     compressState: CompressUiState,
     isImporting: Boolean,
+    hasNotificationPermission: Boolean,
+    onRequestNotificationPermission: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onContinueInBackground: () -> Unit,
     onPickVideo: () -> Unit,
     onUpdateConfig: (CompressConfig) -> Unit,
     onStartCompress: () -> Unit,
@@ -182,6 +187,7 @@ fun CompressorScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
                             .padding(24.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
@@ -200,11 +206,38 @@ fun CompressorScreen(
                             color = CyanPrimary,
                             fontSizeSp = 12f
                         )
-                        Spacer(modifier = Modifier.height(26.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "می‌توانید از برنامه خارج شوید؛ کاهش حجم در پس‌زمینه ادامه دارد و پیشرفت در نوار اعلان نمایش داده می‌شود.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = OnSurfaceMuted,
+                            textAlign = TextAlign.Center
+                        )
+                        if (!hasNotificationPermission) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            NotificationPermissionBanner(
+                                onEnableClick = onRequestNotificationPermission,
+                                onBatterySettingsClick = onOpenBatterySettings
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(24.dp))
+                        GradientActionButton(
+                            text = "ادامه در پس‌زمینه",
+                            onClick = onContinueInBackground,
+                            colors = listOf(EmeraldSuccess, Color(0xFF00B894)),
+                            contentColor = ObsidianBg,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("continue_compress_background_button")
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
                         OutlinedButton(
                             onClick = onCancelCompress,
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.height(48.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("cancel_compress_button")
                         ) {
                             Text("لغو فشرده‌سازی", color = CrimsonError, fontWeight = FontWeight.Bold)
                         }

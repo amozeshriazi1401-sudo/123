@@ -17,14 +17,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
@@ -45,12 +51,19 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.media.ActiveBackgroundTask
+import com.example.media.BackgroundTaskKind
 import com.example.ui.theme.AmberSecondary
+import com.example.ui.theme.CardStrokeSubtle
+import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.CyanPrimary
+import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.OnSurfaceMuted
 import com.example.ui.theme.OnSurfaceText
 import com.example.ui.theme.SurfaceBrightDark
+import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceVariantDark
 import java.util.Locale
 
@@ -301,3 +314,177 @@ fun GlowingProgressRing(
         }
     }
 }
+
+@Composable
+fun ActiveBackgroundTaskBanner(
+    task: ActiveBackgroundTask,
+    onOpen: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = if (task.kind == BackgroundTaskKind.COMPRESS) EmeraldSuccess else CyanPrimary
+    val label = if (task.kind == BackgroundTaskKind.COMPRESS) "در حال کاهش حجم" else "در حال ادغام"
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(16.dp),
+        color = SurfaceDark,
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.4.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (task.kind == BackgroundTaskKind.COMPRESS) {
+                            Icons.Rounded.Compress
+                        } else {
+                            Icons.Rounded.MovieCreation
+                        },
+                        contentDescription = label,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "$label: ${task.title}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = OnSurfaceText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        LtrText(
+                            text = "${task.progressPercent}%",
+                            color = accent,
+                            fontSizeSp = 12.5f,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = task.stageTextFa,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = OnSurfaceMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onCancel) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "لغو پردازش پس‌زمینه",
+                        tint = CrimsonError,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { (task.progressPercent / 100f).coerceIn(0.02f, 1f) },
+                color = accent,
+                trackColor = SurfaceBrightDark,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(4.dp))
+            )
+        }
+    }
+}
+
+@Composable
+fun NotificationPermissionBanner(
+    onEnableClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onBatterySettingsClick: (() -> Unit)? = null
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = AmberSecondary.copy(alpha = 0.1f),
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, AmberSecondary.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(AmberSecondary.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsActive,
+                        contentDescription = "مجوز اعلان",
+                        tint = AmberSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "نمایش پیشرفت در نوار اعلان",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = OnSurfaceText,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "برای دیدن درصد پیشرفت و اعلان اتمام کار هنگام خروج از برنامه، مجوز اعلان را فعال کنید.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OnSurfaceMuted
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onBatterySettingsClick != null) {
+                    TextButton(
+                        onClick = onBatterySettingsClick,
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("تنظیمات باتری", color = OnSurfaceMuted, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                Surface(
+                    onClick = onEnableClick,
+                    shape = RoundedCornerShape(12.dp),
+                    color = AmberSecondary,
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "فعال‌سازی اعلان",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ObsidianBg,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

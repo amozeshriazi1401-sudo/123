@@ -17,4 +17,10 @@
     <string name="action_delete">حذف</string>
     <string name="action_cancel">لغو</string>
     <string name="action_retry_safe">تلاش با 1080p H.264</string>
+    <string name="notif_channel_progress_name">پیشرفت پردازش ویدیو</string>
+    <string name="notif_channel_progress_desc">نمایش درصد پیشرفت ادغام یا فشرده‌سازی ویدیو در پس‌زمینه</string>
+    <string name="notif_channel_done_name">اتمام پردازش ویدیو</string>
+    <string name="notif_channel_done_desc">اعلان هنگام تکمیل یا توقف ادغام و کاهش حجم ویدیو</string>
+    <string name="action_continue_background">ادامه در پس‌زمینه</string>
+    <string name="action_enable_notifications">فعال‌سازی اعلان</string>
 </resources>

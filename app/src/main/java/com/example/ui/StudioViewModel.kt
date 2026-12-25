@@ -26,6 +26,9 @@ import com.example.data.TextOverlayConfig
 import com.example.data.TransitionType
 import com.example.data.VideoClip
 import com.example.data.VideoProject
+import com.example.media.ActiveBackgroundTask
+import com.example.media.BackgroundProcessingManager
+import com.example.media.BackgroundTaskKind
 import com.example.media.MediaMetadataHelper
 import com.example.media.VideoExportEngine
 import kotlinx.coroutines.Job
@@ -44,7 +47,6 @@ import java.util.UUID
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = (application as KadroApp).repository
-    private val exportEngine = VideoExportEngine(application)
 
     private val _screen = MutableStateFlow<AppScreen>(AppScreen.Home)
     val screen: StateFlow<AppScreen> = _screen.asStateFlow()
@@ -58,8 +60,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _activeEditorTab = MutableStateFlow(EditorTab.CLIP)
     val activeEditorTab: StateFlow<EditorTab> = _activeEditorTab.asStateFlow()
 
-    private val _exportState = MutableStateFlow<ExportUiState>(ExportUiState.Idle)
-    val exportState: StateFlow<ExportUiState> = _exportState.asStateFlow()
+    val exportState: StateFlow<ExportUiState> = BackgroundProcessingManager.exportState
+    val compressState: StateFlow<CompressUiState> = BackgroundProcessingManager.compressState
+    val activeBackgroundTask: StateFlow<ActiveBackgroundTask?> = BackgroundProcessingManager.activeTask
 
     private val _thumbnails = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
     val thumbnails: StateFlow<Map<String, Bitmap>> = _thumbnails.asStateFlow()
@@ -82,8 +85,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _compressConfig = MutableStateFlow(CompressConfig())
     val compressConfig: StateFlow<CompressConfig> = _compressConfig.asStateFlow()
 
-    private val _compressState = MutableStateFlow<CompressUiState>(CompressUiState.Idle)
-    val compressState: StateFlow<CompressUiState> = _compressState.asStateFlow()
+    private val _openExportsTabSignal = MutableStateFlow(0)
+    val openExportsTabSignal: StateFlow<Int> = _openExportsTabSignal.asStateFlow()
 
     private var compressReturnScreen: AppScreen = AppScreen.Home
 
@@ -140,7 +143,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _activeProject.value = project
             _selectedClipId.value = newClips.firstOrNull()?.id
             _activeEditorTab.value = initialTab
-            _exportState.value = ExportUiState.Idle
+            BackgroundProcessingManager.resetExportStateIfNotRunning()
             _screen.value = AppScreen.Editor
             _isImporting.value = false
             repository.saveProject(project)
@@ -172,7 +175,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _activeProject.value = project
         _selectedClipId.value = project.clips.firstOrNull()?.id
         _activeEditorTab.value = EditorTab.CLIP
-        _exportState.value = ExportUiState.Idle
+        BackgroundProcessingManager.resetExportStateIfNotRunning()
         _screen.value = AppScreen.Editor
         loadThumbnailsForClips(project.clips)
     }
@@ -198,17 +201,44 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             showToast("حداقل یک کلیپ اضافه کنید")
             return
         }
-        _exportState.value = ExportUiState.Idle
+        BackgroundProcessingManager.resetExportStateIfNotRunning()
         _screen.value = AppScreen.Export
     }
 
     fun openCompressorMenu(fromScreen: AppScreen = AppScreen.Home, initialFileUri: Uri? = null) {
         compressReturnScreen = fromScreen
-        _compressState.value = CompressUiState.Idle
+        BackgroundProcessingManager.resetCompressStateIfNotRunning()
         _screen.value = AppScreen.Compressor
-        if (initialFileUri != null) {
+        if (initialFileUri != null && compressState.value !is CompressUiState.Running) {
             loadVideoForCompression(initialFileUri)
         }
+    }
+
+    fun openActiveBackgroundTaskScreen() {
+        val active = activeBackgroundTask.value ?: return
+        openScreenFromNotification(active.kind.extraValue)
+    }
+
+    fun openScreenFromNotification(targetExtra: String?) {
+        when (targetExtra) {
+            BackgroundTaskKind.COMPRESS.extraValue -> {
+                compressReturnScreen = AppScreen.Home
+                _screen.value = AppScreen.Compressor
+            }
+            BackgroundTaskKind.EXPORT.extraValue -> {
+                if (_activeProject.value != null) {
+                    _screen.value = AppScreen.Export
+                } else {
+                    _openExportsTabSignal.update { it + 1 }
+                    _screen.value = AppScreen.Home
+                }
+            }
+        }
+    }
+
+    fun continueInBackground() {
+        _screen.value = AppScreen.Home
+        showToast("پردازش در پس‌زمینه ادامه دارد؛ پیشرفت را در نوار اعلان ببینید.")
     }
 
     fun loadVideoForCompression(uri: Uri) {
@@ -227,7 +257,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 targetSizeMb = ((suggestedTargetMb * 10f).toInt() / 10f).coerceAtLeast(0.5f),
                 manualVideoMbps = ((suggestedMbps * 10f).toInt() / 10f).coerceAtLeast(0.25f)
             )
-            _compressState.value = CompressUiState.Idle
+            BackgroundProcessingManager.resetCompressStateIfNotRunning()
             _isImporting.value = false
             val bmp = MediaMetadataHelper.loadThumbnail(context, info.uriString, maxSizePx = 320)
             if (bmp != null) {
@@ -243,56 +273,33 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun startCompression() {
         val source = _compressSource.value ?: return
         val config = _compressConfig.value
-        val estimatedBytes = config.estimateOutputSizeBytes(source)
-        _compressState.value = CompressUiState.Running(1, "شروع فشرده‌سازی ویدیو…", 0)
-        exportEngine.startCompression(
+        val started = BackgroundProcessingManager.startCompressJob(
+            context = getApplication(),
             source = source,
-            config = config,
-            onProgress = { pct, stage, elapsed ->
-                _compressState.value = CompressUiState.Running(pct, stage, elapsed)
-            },
-            onSuccess = { item, file ->
-                viewModelScope.launch {
-                    val savedUri = VideoExportEngine.saveVideoToGallery(
-                        getApplication(),
-                        file,
-                        item.projectTitle
-                    )
-                    val finalized = item.copy(galleryUri = savedUri?.toString())
-                    repository.recordExport(finalized)
-                    _compressState.value = CompressUiState.Success(
-                        item = finalized,
-                        originalSizeBytes = source.fileSizeBytes,
-                        estimatedSizeBytes = estimatedBytes,
-                        savedToGallery = savedUri != null
-                    )
-                }
-            },
-            onError = { message ->
-                _compressState.value = CompressUiState.Failed(message)
-            }
+            config = config
         )
+        if (!started && BackgroundProcessingManager.isBusy()) {
+            showToast("یک عملیات دیگر در پس‌زمینه در حال انجام است.")
+        }
     }
 
     fun cancelCompression() {
-        exportEngine.cancel()
-        _compressState.value = CompressUiState.Idle
+        BackgroundProcessingManager.cancelActiveTask(getApplication())
+        showToast("فشرده‌سازی لغو شد")
     }
 
     fun navigateBack(): Boolean {
         return when (_screen.value) {
             AppScreen.Compressor -> {
-                if (_compressState.value is CompressUiState.Running) {
-                    exportEngine.cancel()
-                    _compressState.value = CompressUiState.Idle
+                if (compressState.value is CompressUiState.Running) {
+                    showToast("کاهش حجم در پس‌زمینه ادامه دارد و در اعلان نمایش داده می‌شود.")
                 }
                 _screen.value = compressReturnScreen
                 true
             }
             AppScreen.Export -> {
-                if (_exportState.value is ExportUiState.Running) {
-                    exportEngine.cancel()
-                    _exportState.value = ExportUiState.Idle
+                if (exportState.value is ExportUiState.Running) {
+                    showToast("ادغام در پس‌زمینه ادامه دارد و در اعلان نمایش داده می‌شود.")
                 }
                 _screen.value = AppScreen.Editor
                 true
@@ -464,38 +471,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (overrideConfig != null) {
             updateExportConfig(overrideConfig)
         }
-        _exportState.value = ExportUiState.Running(1, "آماده‌سازی ادغام…")
-        exportEngine.startExport(
-            project = if (overrideConfig != null) project.copy(exportConfig = overrideConfig) else project,
-            overrideConfig = overrideConfig,
-            onProgress = { pct, stage ->
-                _exportState.value = ExportUiState.Running(pct, stage)
-            },
-            onSuccess = { item, file, fastMerged ->
-                viewModelScope.launch {
-                    val savedUri = VideoExportEngine.saveVideoToGallery(
-                        getApplication(),
-                        file,
-                        item.projectTitle
-                    )
-                    val finalized = item.copy(galleryUri = savedUri?.toString())
-                    repository.recordExport(finalized)
-                    _exportState.value = ExportUiState.Success(
-                        item = finalized,
-                        savedToGallery = savedUri != null,
-                        fastMerged = fastMerged
-                    )
-                }
-            },
-            onError = { message ->
-                _exportState.value = ExportUiState.Failed(message)
-            }
+        val started = BackgroundProcessingManager.startExportJob(
+            context = getApplication(),
+            project = project,
+            overrideConfig = overrideConfig
         )
+        if (!started && BackgroundProcessingManager.isBusy()) {
+            showToast("یک عملیات دیگر در پس‌زمینه در حال انجام است.")
+        }
     }
 
     fun cancelExport() {
-        exportEngine.cancel()
-        _exportState.value = ExportUiState.Idle
+        BackgroundProcessingManager.cancelActiveTask(getApplication())
+        showToast("ادغام لغو شد")
     }
 
     fun saveExportItemToGallery(item: ExportHistoryItem) {
@@ -505,14 +493,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (uri != null) {
                 val updated = item.copy(galleryUri = uri.toString())
                 repository.recordExport(updated)
-                val currentExp = _exportState.value
-                if (currentExp is ExportUiState.Success) {
-                    _exportState.value = currentExp.copy(item = updated, savedToGallery = true)
-                }
-                val currentComp = _compressState.value
-                if (currentComp is CompressUiState.Success) {
-                    _compressState.value = currentComp.copy(item = updated, savedToGallery = true)
-                }
+                BackgroundProcessingManager.updateSavedExportItem(updated)
                 showToast("در گالری (Movies/Kadro) ذخیره شد")
             } else {
                 showToast("ذخیره در گالری ناموفق بود")
@@ -564,7 +545,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
-        exportEngine.cancel()
+        // Intentionally do NOT cancel active export/compression — MediaProcessingService owns it.
         super.onCleared()
     }
 }
