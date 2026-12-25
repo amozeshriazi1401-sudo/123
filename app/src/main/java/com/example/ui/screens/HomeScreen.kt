@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.MusicNote
@@ -94,6 +95,7 @@ fun HomeScreen(
     exports: List<ExportHistoryItem>,
     isImporting: Boolean,
     onStartNewProject: (EditorTab) -> Unit,
+    onOpenCompressor: () -> Unit,
     onOpenProject: (VideoProject) -> Unit,
     onDeleteProject: (String) -> Unit,
     onPreviewExport: (ExportHistoryItem) -> Unit,
@@ -118,13 +120,17 @@ fun HomeScreen(
             item {
                 HeroBanner(
                     isImporting = isImporting,
-                    onStartMerge = { onStartNewProject(EditorTab.CLIP) }
+                    onStartMerge = { onStartNewProject(EditorTab.CLIP) },
+                    onOpenCompressor = onOpenCompressor
                 )
             }
 
             item {
                 Spacer(modifier = Modifier.height(16.dp))
-                QuickToolsStrip(onToolClick = onStartNewProject)
+                QuickToolsStrip(
+                    onToolClick = onStartNewProject,
+                    onOpenCompressor = onOpenCompressor
+                )
             }
 
             item {
@@ -189,7 +195,8 @@ fun HomeScreen(
 @Composable
 private fun HeroBanner(
     isImporting: Boolean,
-    onStartMerge: () -> Unit
+    onStartMerge: () -> Unit,
+    onOpenCompressor: () -> Unit
 ) {
     Box(
         modifier = Modifier
@@ -291,32 +298,55 @@ private fun HeroBanner(
                     color = OnSurfaceMuted
                 )
                 Spacer(modifier = Modifier.height(16.dp))
-                GradientActionButton(
-                    text = if (isImporting) "در حال بارگذاری ویدیوها…" else "شروع ادغام جدید",
-                    onClick = onStartMerge,
-                    enabled = !isImporting,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("start_new_project_button"),
-                    colors = listOf(CyanPrimary, Color(0xFF00B4D8)),
-                    height = 54.dp,
-                    leadingIcon = {
-                        if (isImporting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = ObsidianBg,
-                                strokeWidth = 2.5.dp
-                            )
-                        } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    GradientActionButton(
+                        text = if (isImporting) "بارگذاری…" else "ادغام ویدیو",
+                        onClick = onStartMerge,
+                        enabled = !isImporting,
+                        modifier = Modifier
+                            .weight(1.15f)
+                            .testTag("start_new_project_button"),
+                        colors = listOf(CyanPrimary, Color(0xFF00B4D8)),
+                        height = 54.dp,
+                        leadingIcon = {
+                            if (isImporting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = ObsidianBg,
+                                    strokeWidth = 2.5.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = ObsidianBg,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    )
+                    GradientActionButton(
+                        text = "کاهش حجم",
+                        onClick = onOpenCompressor,
+                        enabled = !isImporting,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("open_compressor_button"),
+                        colors = listOf(EmeraldSuccess, Color(0xFF00B894)),
+                        height = 54.dp,
+                        leadingIcon = {
                             Icon(
-                                imageVector = Icons.Rounded.Add,
+                                imageVector = Icons.Rounded.Compress,
                                 contentDescription = null,
                                 tint = ObsidianBg,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
-                    }
-                )
+                    )
+                }
             }
         }
     }
@@ -327,16 +357,21 @@ private data class QuickToolSpec(
     val subtitle: String,
     val icon: ImageVector,
     val accent: Color,
-    val targetTab: EditorTab
+    val targetTab: EditorTab? = null,
+    val openCompressor: Boolean = false
 )
 
 @Composable
-private fun QuickToolsStrip(onToolClick: (EditorTab) -> Unit) {
+private fun QuickToolsStrip(
+    onToolClick: (EditorTab) -> Unit,
+    onOpenCompressor: () -> Unit
+) {
     val tools = remember {
         listOf(
-            QuickToolSpec("ادغام سریع", "چند کلیپ", Icons.Rounded.VideoLibrary, CyanPrimary, EditorTab.CLIP),
+            QuickToolSpec("کاهش حجم", "تخمین دقیق", Icons.Rounded.Compress, EmeraldSuccess, openCompressor = true),
+            QuickToolSpec("ادغام سریع", "هم‌کیفیت اصلی", Icons.Rounded.VideoLibrary, CyanPrimary, EditorTab.CLIP),
             QuickToolSpec("افکت سینمایی", "۱۱ فیلتر", Icons.Rounded.AutoAwesome, AmberSecondary, EditorTab.EFFECTS),
-            QuickToolSpec("سرعت / اسلو", "0.25x–4x", Icons.Rounded.Speed, EmeraldSuccess, EditorTab.CLIP),
+            QuickToolSpec("سرعت / اسلو", "0.25x–4x", Icons.Rounded.Speed, Color(0xFF4CC9F0), EditorTab.CLIP),
             QuickToolSpec("متن فارسی", "روی ویدیو", Icons.Rounded.TextFields, Color(0xFFC77DFF), EditorTab.TEXT),
             QuickToolSpec("میکس صدا", "موسیقی متن", Icons.Rounded.MusicNote, Color(0xFFFFB703), EditorTab.AUDIO)
         )
@@ -355,11 +390,14 @@ private fun QuickToolsStrip(onToolClick: (EditorTab) -> Unit) {
         ) {
             items(tools) { tool ->
                 Surface(
-                    onClick = { onToolClick(tool.targetTab) },
+                    onClick = {
+                        if (tool.openCompressor) onOpenCompressor()
+                        else tool.targetTab?.let(onToolClick)
+                    },
                     shape = RoundedCornerShape(16.dp),
                     color = SurfaceDark,
                     modifier = Modifier
-                        .width(114.dp)
+                        .width(116.dp)
                         .border(1.dp, CardStrokeSubtle, RoundedCornerShape(16.dp))
                 ) {
                     Column(

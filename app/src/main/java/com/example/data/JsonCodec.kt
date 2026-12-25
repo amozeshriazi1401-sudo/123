@@ -17,6 +17,9 @@ object JsonCodec {
                     put("w", clip.width)
                     put("h", clip.height)
                     put("rot", clip.rotationDegrees)
+                    put("sz", clip.fileSizeBytes)
+                    put("br", clip.bitrateBps)
+                    put("fps", clip.fps)
                     put("ts", clip.trimStartMs)
                     put("te", clip.trimEndMs)
                     put("spd", clip.speed.toDouble())
@@ -61,6 +64,9 @@ object JsonCodec {
                             width = o.optInt("w", 1080),
                             height = o.optInt("h", 1920),
                             rotationDegrees = o.optInt("rot", 0),
+                            fileSizeBytes = o.optLong("sz", 0L).coerceAtLeast(0L),
+                            bitrateBps = o.optLong("br", 0L).coerceAtLeast(0L),
+                            fps = o.optInt("fps", 30).coerceIn(10, 120),
                             trimStartMs = o.optLong("ts", 0L).coerceIn(0L, dur),
                             trimEndMs = o.optLong("te", dur).coerceIn(0L, dur),
                             speed = o.optDouble("spd", 1.0).toFloat().coerceIn(0.25f, 4f),
@@ -111,6 +117,7 @@ object JsonCodec {
                 })
             }
             put("export", JSONObject().apply {
+                put("mode", project.exportConfig.mode.id)
                 put("res", project.exportConfig.resolution.id)
                 put("codec", project.exportConfig.codec.id)
                 put("fps", project.exportConfig.fps)
@@ -149,10 +156,11 @@ object JsonCodec {
                 },
                 exportConfig = if (ex != null) {
                     ExportConfig(
-                        resolution = ExportResolution.fromId(ex.optString("res", "1080p")),
+                        mode = ExportMode.fromId(ex.optString("mode", "original_fast")),
+                        resolution = ExportResolution.fromId(ex.optString("res", "original")),
                         codec = ExportCodec.fromId(ex.optString("codec", "h264")),
-                        fps = ex.optInt("fps", 30),
-                        quality = ExportQuality.fromId(ex.optString("qual", "high"))
+                        fps = ex.optInt("fps", 0),
+                        quality = ExportQuality.fromId(ex.optString("qual", "source"))
                     )
                 } else ExportConfig()
             )

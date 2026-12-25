@@ -11,8 +11,14 @@ import com.example.data.AppScreen
 import com.example.data.AspectRatioPreset
 import com.example.data.AudioTrackConfig
 import com.example.data.ColorGrade
+import com.example.data.CompressConfig
+import com.example.data.CompressMode
+import com.example.data.CompressPreset
+import com.example.data.CompressSourceInfo
+import com.example.data.CompressUiState
 import com.example.data.EditorTab
 import com.example.data.EffectPreset
+import com.example.data.ExportCodec
 import com.example.data.ExportConfig
 import com.example.data.ExportHistoryItem
 import com.example.data.ExportUiState
@@ -69,6 +75,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _canUndo = MutableStateFlow(false)
     val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+
+    private val _compressSource = MutableStateFlow<CompressSourceInfo?>(null)
+    val compressSource: StateFlow<CompressSourceInfo?> = _compressSource.asStateFlow()
+
+    private val _compressConfig = MutableStateFlow(CompressConfig())
+    val compressConfig: StateFlow<CompressConfig> = _compressConfig.asStateFlow()
+
+    private val _compressState = MutableStateFlow<CompressUiState>(CompressUiState.Idle)
+    val compressState: StateFlow<CompressUiState> = _compressState.asStateFlow()
+
+    private var compressReturnScreen: AppScreen = AppScreen.Home
 
     private val undoStack = ArrayDeque<VideoProject>()
     private var autoSaveJob: Job? = null
@@ -185,8 +202,93 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _screen.value = AppScreen.Export
     }
 
+    fun openCompressorMenu(fromScreen: AppScreen = AppScreen.Home, initialFileUri: Uri? = null) {
+        compressReturnScreen = fromScreen
+        _compressState.value = CompressUiState.Idle
+        _screen.value = AppScreen.Compressor
+        if (initialFileUri != null) {
+            loadVideoForCompression(initialFileUri)
+        }
+    }
+
+    fun loadVideoForCompression(uri: Uri) {
+        viewModelScope.launch {
+            _isImporting.value = true
+            val context = getApplication<Application>()
+            val info = MediaMetadataHelper.inspectVideoForCompression(context, uri)
+            val suggestedTargetMb = (info.sizeMb * 0.45f).coerceAtLeast(1f)
+            val suggestedMbps = ((info.sourceVideoBitrateBps / 1_000_000f) * 0.45f).coerceIn(0.3f, 20f)
+            _compressSource.value = info
+            _compressConfig.value = CompressConfig(
+                mode = CompressMode.PRESET,
+                preset = CompressPreset.TELEGRAM,
+                crf = CompressPreset.TELEGRAM.crf,
+                codec = if (info.isHevcSource) ExportCodec.H265 else ExportCodec.H264,
+                targetSizeMb = ((suggestedTargetMb * 10f).toInt() / 10f).coerceAtLeast(0.5f),
+                manualVideoMbps = ((suggestedMbps * 10f).toInt() / 10f).coerceAtLeast(0.25f)
+            )
+            _compressState.value = CompressUiState.Idle
+            _isImporting.value = false
+            val bmp = MediaMetadataHelper.loadThumbnail(context, info.uriString, maxSizePx = 320)
+            if (bmp != null) {
+                _thumbnails.update { it + (info.uriString to bmp) }
+            }
+        }
+    }
+
+    fun updateCompressConfig(config: CompressConfig) {
+        _compressConfig.value = config
+    }
+
+    fun startCompression() {
+        val source = _compressSource.value ?: return
+        val config = _compressConfig.value
+        val estimatedBytes = config.estimateOutputSizeBytes(source)
+        _compressState.value = CompressUiState.Running(1, "شروع فشرده‌سازی ویدیو…", 0)
+        exportEngine.startCompression(
+            source = source,
+            config = config,
+            onProgress = { pct, stage, elapsed ->
+                _compressState.value = CompressUiState.Running(pct, stage, elapsed)
+            },
+            onSuccess = { item, file ->
+                viewModelScope.launch {
+                    val savedUri = VideoExportEngine.saveVideoToGallery(
+                        getApplication(),
+                        file,
+                        item.projectTitle
+                    )
+                    val finalized = item.copy(galleryUri = savedUri?.toString())
+                    repository.recordExport(finalized)
+                    _compressState.value = CompressUiState.Success(
+                        item = finalized,
+                        originalSizeBytes = source.fileSizeBytes,
+                        estimatedSizeBytes = estimatedBytes,
+                        savedToGallery = savedUri != null
+                    )
+                }
+            },
+            onError = { message ->
+                _compressState.value = CompressUiState.Failed(message)
+            }
+        )
+    }
+
+    fun cancelCompression() {
+        exportEngine.cancel()
+        _compressState.value = CompressUiState.Idle
+    }
+
     fun navigateBack(): Boolean {
         return when (_screen.value) {
+            AppScreen.Compressor -> {
+                if (_compressState.value is CompressUiState.Running) {
+                    exportEngine.cancel()
+                    _compressState.value = CompressUiState.Idle
+                }
+                _screen.value = compressReturnScreen
+                true
+            }
             AppScreen.Export -> {
                 if (_exportState.value is ExportUiState.Running) {
                     exportEngine.cancel()
@@ -362,14 +464,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (overrideConfig != null) {
             updateExportConfig(overrideConfig)
         }
-        _exportState.value = ExportUiState.Running(1, "شروع رندر با Media3…")
+        _exportState.value = ExportUiState.Running(1, "آماده‌سازی ادغام…")
         exportEngine.startExport(
             project = if (overrideConfig != null) project.copy(exportConfig = overrideConfig) else project,
             overrideConfig = overrideConfig,
             onProgress = { pct, stage ->
                 _exportState.value = ExportUiState.Running(pct, stage)
             },
-            onSuccess = { item, file ->
+            onSuccess = { item, file, fastMerged ->
                 viewModelScope.launch {
                     val savedUri = VideoExportEngine.saveVideoToGallery(
                         getApplication(),
@@ -380,7 +482,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     repository.recordExport(finalized)
                     _exportState.value = ExportUiState.Success(
                         item = finalized,
-                        savedToGallery = savedUri != null
+                        savedToGallery = savedUri != null,
+                        fastMerged = fastMerged
                     )
                 }
             },
@@ -402,8 +505,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (uri != null) {
                 val updated = item.copy(galleryUri = uri.toString())
                 repository.recordExport(updated)
-                if (_exportState.value is ExportUiState.Success) {
-                    _exportState.value = ExportUiState.Success(updated, savedToGallery = true)
+                val currentExp = _exportState.value
+                if (currentExp is ExportUiState.Success) {
+                    _exportState.value = currentExp.copy(item = updated, savedToGallery = true)
+                }
+                val currentComp = _compressState.value
+                if (currentComp is CompressUiState.Success) {
+                    _compressState.value = currentComp.copy(item = updated, savedToGallery = true)
                 }
                 showToast("در گالری (Movies/Kadro) ذخیره شد")
             } else {

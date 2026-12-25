@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,13 +20,17 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -50,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.ExportCodec
 import com.example.data.ExportConfig
 import com.example.data.ExportHistoryItem
+import com.example.data.ExportMode
 import com.example.data.ExportQuality
 import com.example.data.ExportResolution
 import com.example.data.ExportUiState
@@ -69,6 +75,7 @@ import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.OnSurfaceMuted
 import com.example.ui.theme.OnSurfaceText
+import com.example.ui.theme.SurfaceBrightDark
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceVariantDark
 import java.util.Locale
@@ -82,11 +89,15 @@ fun ExportScreen(
     onCancelExport: () -> Unit,
     onPlayOutput: (ExportHistoryItem) -> Unit,
     onSaveToGallery: (ExportHistoryItem) -> Unit,
+    onOpenCompressor: (String?) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
     val config = project.exportConfig
+    val estimatedBytes = config.estimateSizeBytes(project)
+    val sumSourceBytes = project.estimatedOriginalSumBytes
+    val sourceAvgMbps = project.weightedAverageSourceBitrateBps / 1_000_000f
 
     Box(
         modifier = Modifier
@@ -119,7 +130,7 @@ fun ExportScreen(
                 Spacer(modifier = Modifier.width(6.dp))
                 Column {
                     Text(
-                        text = "خروجی با کیفیت بالا",
+                        text = "خروجی و ادغام نهایی",
                         style = MaterialTheme.typography.headlineSmall,
                         color = OnSurfaceText
                     )
@@ -138,9 +149,9 @@ fun ExportScreen(
                             .weight(1f)
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        // Estimated Spec Summary Card
+                        // Accurate Size Summary Card
                         Surface(
                             shape = RoundedCornerShape(20.dp),
                             color = SurfaceDark,
@@ -153,88 +164,182 @@ fun ExportScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                SummaryMetric("مدت نهایی", formatDuration(project.totalDurationMs, true), CyanPrimary)
-                                SummaryMetric(
-                                    "حجم تقریبی",
-                                    String.format(Locale.US, "~%.1f MB", config.estimateSizeMb(project.totalDurationMs)),
-                                    AmberSecondary
-                                )
-                                SummaryMetric("نرخ بیت", "${config.quality.mbps} Mbps", EmeraldSuccess)
+                                SummaryMetric("مدت کل", formatDuration(project.totalDurationMs, true), CyanPrimary)
+                                SummaryMetric("حجم کل ورودی‌ها", formatFileSize(sumSourceBytes), EmeraldSuccess)
+                                SummaryMetric("تخمین خروجی", formatFileSize(estimatedBytes), AmberSecondary)
                             }
                         }
 
-                        // Resolution
-                        OptionSection("رزولوشن خروجی") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ExportResolution.entries.take(2).forEach { res ->
+                        // Export Mode Switcher
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(SurfaceDark)
+                                .border(1.dp, CardStrokeSubtle, RoundedCornerShape(14.dp))
+                                .padding(4.dp)
+                        ) {
+                            ExportMode.entries.forEach { mode ->
+                                val selected = config.mode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) SurfaceBrightDark else Color.Transparent)
+                                        .clickable { onUpdateConfig(config.copy(mode = mode)) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (mode == ExportMode.ORIGINAL_FAST) "اصلی و سریع" else "تنظیم دستی",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) {
+                                            if (mode == ExportMode.ORIGINAL_FAST) EmeraldSuccess else CyanPrimary
+                                        } else OnSurfaceMuted,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+
+                        if (config.mode == ExportMode.ORIGINAL_FAST) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = EmeraldSuccess.copy(alpha = 0.08f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, EmeraldSuccess.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Bolt,
+                                            contentDescription = null,
+                                            tint = EmeraldSuccess,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (project.canUseLosslessFastMerge) {
+                                                "ادغام فوری بدون افت کیفیت فعال است"
+                                            } else {
+                                                "ادغام هوشمند هم‌سطح کیفیت ورودی"
+                                            },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = EmeraldSuccess,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = if (project.canUseLosslessFastMerge) {
+                                            "فایل‌ها بدون کدگذاری مجدد و با سرعت بسیار بالا به هم متصل می‌شوند. کیفیت و حجم خروجی دقیقاً برابر مجموع فایل‌های ورودی (${formatFileSize(sumSourceBytes)}) خواهد بود."
+                                        } else {
+                                            "چون افکت، متن یا موسیقی روی پروژه اعمال شده، رندر با بیت‌ریت میانگین خود فایل‌های ورودی (${String.format(Locale.US, "%.2f Mbps", sourceAvgMbps)}) انجام می‌شود تا حجم الکی زیاد نشود."
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = OnSurfaceText
+                                    )
+                                }
+                            }
+
+                            // Shortcut to dedicated Compressor Menu
+                            Surface(
+                                onClick = { onOpenCompressor(null) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = SurfaceDark,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, CyanPrimary.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(CyanPrimary.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.Compress, contentDescription = null, tint = CyanPrimary)
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "می‌خواهید حجم ویدیو را کم کنید؟",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = OnSurfaceText
+                                        )
+                                        Text(
+                                            text = "از منوی اختصاصی «کاهش حجم» با تخمین دقیق استفاده کنید",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = CyanPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            // Advanced Custom Options
+                            OptionSection("رزولوشن خروجی") {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(ExportResolution.entries) { res ->
                                         RichOptionCard(
                                             title = res.label,
                                             subtitle = res.subtitleFa,
                                             selected = config.resolution == res,
                                             accent = CyanPrimary,
                                             onClick = { onUpdateConfig(config.copy(resolution = res)) },
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.width(118.dp)
                                         )
                                     }
                                 }
+                            }
+
+                            OptionSection("کدک ویدیو") {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ExportResolution.entries.drop(2).forEach { res ->
+                                    ExportCodec.entries.forEach { codec ->
                                         RichOptionCard(
-                                            title = res.label,
-                                            subtitle = res.subtitleFa,
-                                            selected = config.resolution == res,
-                                            accent = AmberSecondary,
-                                            onClick = { onUpdateConfig(config.copy(resolution = res)) },
+                                            title = codec.label,
+                                            subtitle = codec.subtitleFa,
+                                            selected = config.codec == codec,
+                                            accent = CyanPrimary,
+                                            onClick = { onUpdateConfig(config.copy(codec = codec)) },
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
                                 }
                             }
-                        }
 
-                        // Codec
-                        OptionSection("کدک ویدیو (Encoding)") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ExportCodec.entries.forEach { codec ->
-                                    RichOptionCard(
-                                        title = codec.label,
-                                        subtitle = codec.subtitleFa,
-                                        selected = config.codec == codec,
-                                        accent = CyanPrimary,
-                                        onClick = { onUpdateConfig(config.copy(codec = codec)) },
-                                        modifier = Modifier.weight(1f)
-                                    )
+                            OptionSection("نرخ فریم (FPS)") {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(0 to "اصلی", 24 to "24", 30 to "30", 60 to "60").forEach { (fps, lbl) ->
+                                        StudioChip(
+                                            label = lbl,
+                                            selected = config.fps == fps,
+                                            accentColor = EmeraldSuccess,
+                                            onClick = { onUpdateConfig(config.copy(fps = fps)) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                             }
-                        }
 
-                        // FPS
-                        OptionSection("نرخ فریم (FPS)") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(24, 30, 60).forEach { fps ->
-                                    StudioChip(
-                                        label = "$fps fps",
-                                        selected = config.fps == fps,
-                                        accentColor = EmeraldSuccess,
-                                        onClick = { onUpdateConfig(config.copy(fps = fps)) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        }
-
-                        // Quality / Bitrate
-                        OptionSection("سطح کیفیت و بیت‌ریت") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ExportQuality.entries.forEach { qual ->
-                                    StudioChip(
-                                        label = qual.titleFa,
-                                        selected = config.quality == qual,
-                                        accentColor = AmberSecondary,
-                                        onClick = { onUpdateConfig(config.copy(quality = qual)) },
-                                        modifier = Modifier.weight(1f)
-                                    )
+                            OptionSection("کیفیت و بیت‌ریت (مرتبط با حجم خروجی)") {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(ExportQuality.entries) { qual ->
+                                        StudioChip(
+                                            label = if (qual == ExportQuality.SOURCE) {
+                                                "منبع (${String.format(Locale.US, "%.1fM", sourceAvgMbps)})"
+                                            } else {
+                                                "${qual.titleFa} (${qual.mbps}M)"
+                                            },
+                                            selected = config.quality == qual,
+                                            accentColor = AmberSecondary,
+                                            onClick = { onUpdateConfig(config.copy(quality = qual)) }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -248,9 +353,17 @@ fun ExportScreen(
                             .padding(horizontal = 16.dp, vertical = 14.dp)
                     ) {
                         GradientActionButton(
-                            text = "شروع رندر و ادغام نهایی",
+                            text = if (config.mode == ExportMode.ORIGINAL_FAST) {
+                                "ادغام سریع (${formatFileSize(estimatedBytes)})"
+                            } else {
+                                "شروع رندر سفارشی (${formatFileSize(estimatedBytes)})"
+                            },
                             onClick = { onStartExport(null) },
-                            colors = listOf(AmberSecondary, Color(0xFFFF5E3A)),
+                            colors = if (config.mode == ExportMode.ORIGINAL_FAST) {
+                                listOf(EmeraldSuccess, Color(0xFF00B894))
+                            } else {
+                                listOf(AmberSecondary, Color(0xFFFF5E3A))
+                            },
                             contentColor = ObsidianBg,
                             height = 56.dp,
                             modifier = Modifier
@@ -258,7 +371,7 @@ fun ExportScreen(
                                 .testTag("confirm_export_button"),
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Rounded.HighQuality,
+                                    imageVector = if (config.mode == ExportMode.ORIGINAL_FAST) Icons.Rounded.Bolt else Icons.Rounded.HighQuality,
                                     contentDescription = null,
                                     tint = ObsidianBg,
                                     modifier = Modifier.size(22.dp)
@@ -286,7 +399,7 @@ fun ExportScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "لطفاً تا پایان رندر ویدیو، برنامه را نبندید.",
+                            text = "لطفاً تا پایان عملیات، برنامه را نبندید.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = OnSurfaceMuted,
                             textAlign = TextAlign.Center
@@ -331,10 +444,11 @@ fun ExportScreen(
                         }
                         Spacer(modifier = Modifier.height(18.dp))
                         Text(
-                            text = "ویدیو با موفقیت ساخته شد!",
-                            style = MaterialTheme.typography.headlineMedium,
+                            text = if (exportState.fastMerged) "ادغام فوری با کیفیت اصلی انجام شد!" else "ویدیو با موفقیت ساخته شد!",
+                            style = MaterialTheme.typography.headlineSmall,
                             color = OnSurfaceText,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
@@ -360,7 +474,7 @@ fun ExportScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 SummaryMetric("رزولوشن", item.resolutionLabel, CyanPrimary)
-                                SummaryMetric("حجم فایل", formatFileSize(item.fileSizeBytes), AmberSecondary)
+                                SummaryMetric("حجم واقعی", formatFileSize(item.fileSizeBytes), AmberSecondary)
                                 SummaryMetric("کدک", item.codecLabel, EmeraldSuccess)
                             }
                         }
@@ -375,16 +489,25 @@ fun ExportScreen(
                                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = ObsidianBg)
                             }
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
+                        GradientActionButton(
+                            text = "کاهش حجم این ویدیو",
+                            onClick = { onOpenCompressor(item.filePath) },
+                            colors = listOf(EmeraldSuccess, Color(0xFF00B894)),
+                            contentColor = ObsidianBg,
+                            modifier = Modifier.fillMaxWidth(),
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Compress, contentDescription = null, tint = ObsidianBg)
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             GradientActionButton(
                                 text = "اشتراک‌گذاری",
-                                onClick = {
-                                    VideoExportEngine.shareVideo(context, item.filePath, item.projectTitle)
-                                },
+                                onClick = { VideoExportEngine.shareVideo(context, item.filePath, item.projectTitle) },
                                 colors = listOf(AmberSecondary, Color(0xFFFF5E3A)),
                                 contentColor = ObsidianBg,
                                 modifier = Modifier.weight(1f),
@@ -446,14 +569,15 @@ fun ExportScreen(
                         )
                         Spacer(modifier = Modifier.height(24.dp))
                         GradientActionButton(
-                            text = "تلاش مجدد با 1080p H.264",
+                            text = "تلاش با هم‌کیفیت منبع (H.264)",
                             onClick = {
                                 onStartExport(
                                     ExportConfig(
-                                        resolution = ExportResolution.FHD_1080,
+                                        mode = ExportMode.CUSTOM_QUALITY,
+                                        resolution = ExportResolution.ORIGINAL,
                                         codec = ExportCodec.H264,
-                                        fps = 30,
-                                        quality = ExportQuality.HIGH
+                                        fps = 0,
+                                        quality = ExportQuality.SOURCE
                                     )
                                 )
                             },
@@ -527,7 +651,7 @@ private fun SummaryMetric(label: String, value: String, color: Color) {
         LtrText(
             text = value,
             color = color,
-            fontSizeSp = 14f,
+            fontSizeSp = 13.5f,
             fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(2.dp))

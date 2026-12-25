@@ -64,6 +64,7 @@ import com.example.data.EditorTab
 import com.example.data.ExportHistoryItem
 import com.example.media.VideoExportEngine
 import com.example.ui.StudioViewModel
+import com.example.ui.screens.CompressorScreen
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.ExportScreen
 import com.example.ui.screens.HomeScreen
@@ -105,6 +106,9 @@ private fun KadroRootApp(viewModel: StudioViewModel = viewModel()) {
     val previewItem by viewModel.previewExportItem.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
+    val compressSource by viewModel.compressSource.collectAsStateWithLifecycle()
+    val compressConfig by viewModel.compressConfig.collectAsStateWithLifecycle()
+    val compressState by viewModel.compressState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingInitialTab by remember { mutableStateOf(EditorTab.CLIP) }
@@ -133,6 +137,15 @@ private fun KadroRootApp(viewModel: StudioViewModel = viewModel()) {
     ) { uri ->
         if (uri != null) {
             viewModel.setBackgroundAudio(uri)
+        }
+    }
+
+    // Zero-permission single video picker for dedicated Compressor menu
+    val compressVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.loadVideoForCompression(uri)
         }
     }
 
@@ -167,6 +180,9 @@ private fun KadroRootApp(viewModel: StudioViewModel = viewModel()) {
                             newProjectPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                             )
+                        },
+                        onOpenCompressor = {
+                            viewModel.openCompressorMenu(fromScreen = AppScreen.Home)
                         },
                         onOpenProject = { viewModel.openSavedProject(it) },
                         onDeleteProject = { viewModel.deleteSavedProject(it) },
@@ -210,11 +226,36 @@ private fun KadroRootApp(viewModel: StudioViewModel = viewModel()) {
                             onCancelExport = { viewModel.cancelExport() },
                             onPlayOutput = { viewModel.openExportPreview(it) },
                             onSaveToGallery = { viewModel.saveExportItemToGallery(it) },
+                            onOpenCompressor = { filePath ->
+                                val uri = filePath?.let { Uri.fromFile(File(it)) }
+                                viewModel.openCompressorMenu(fromScreen = AppScreen.Export, initialFileUri = uri)
+                            },
                             onBack = { viewModel.navigateBack() }
                         )
                     } else {
                         viewModel.navigateBack()
                     }
+                }
+
+                AppScreen.Compressor -> {
+                    CompressorScreen(
+                        source = compressSource,
+                        thumbnail = compressSource?.let { thumbnails[it.uriString] },
+                        config = compressConfig,
+                        compressState = compressState,
+                        isImporting = isImporting,
+                        onPickVideo = {
+                            compressVideoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        },
+                        onUpdateConfig = { viewModel.updateCompressConfig(it) },
+                        onStartCompress = { viewModel.startCompression() },
+                        onCancelCompress = { viewModel.cancelCompression() },
+                        onPlayOutput = { viewModel.openExportPreview(it) },
+                        onSaveToGallery = { viewModel.saveExportItemToGallery(it) },
+                        onBack = { viewModel.navigateBack() }
+                    )
                 }
             }
         }
