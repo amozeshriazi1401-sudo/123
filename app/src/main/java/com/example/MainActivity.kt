@@ -159,6 +159,7 @@ private fun KadroRootApp(
         mutableStateOf(BackgroundProcessingManager.hasNotificationPermission(context))
     }
     var pendingActionAfterNotifPrompt by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var readyToRunPendingAction by remember { mutableStateOf(false) }
 
     LaunchedEffect(notificationTargetExtra) {
         if (!notificationTargetExtra.isNullOrBlank()) {
@@ -171,10 +172,25 @@ private fun KadroRootApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotificationPermission = BackgroundProcessingManager.hasNotificationPermission(context)
+                if (readyToRunPendingAction) {
+                    readyToRunPendingAction = false
+                    val after = pendingActionAfterNotifPrompt
+                    pendingActionAfterNotifPrompt = null
+                    after?.invoke()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(readyToRunPendingAction) {
+        if (readyToRunPendingAction && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            readyToRunPendingAction = false
+            val after = pendingActionAfterNotifPrompt
+            pendingActionAfterNotifPrompt = null
+            after?.invoke()
+        }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -182,9 +198,15 @@ private fun KadroRootApp(
     ) { granted ->
         prefs.edit().putBoolean("notif_asked_once", true).apply()
         hasNotificationPermission = granted && BackgroundProcessingManager.hasNotificationPermission(context)
-        val after = pendingActionAfterNotifPrompt
-        pendingActionAfterNotifPrompt = null
-        after?.invoke()
+        if (pendingActionAfterNotifPrompt != null) {
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                val after = pendingActionAfterNotifPrompt
+                pendingActionAfterNotifPrompt = null
+                after?.invoke()
+            } else {
+                readyToRunPendingAction = true
+            }
+        }
     }
 
     val requestNotificationPermission: (Boolean) -> Unit = { openSettingsIfAskedBefore ->
@@ -196,7 +218,9 @@ private fun KadroRootApp(
                 if (openSettingsIfAskedBefore && askedBefore) {
                     BackgroundProcessingManager.openNotificationSettings(context)
                 } else {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    runCatching {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
                 }
             } else {
                 BackgroundProcessingManager.openNotificationSettings(context)
@@ -210,7 +234,14 @@ private fun KadroRootApp(
         val askedBefore = prefs.getBoolean("notif_asked_once", false)
         if (!granted && !askedBefore && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pendingActionAfterNotifPrompt = action
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            readyToRunPendingAction = false
+            val launched = runCatching {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }.isSuccess
+            if (!launched) {
+                pendingActionAfterNotifPrompt = null
+                action()
+            }
         } else {
             action()
         }

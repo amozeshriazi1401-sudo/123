@@ -9,6 +9,8 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.media3.common.util.UnstableApi
+import com.example.KadroApp
 import com.example.data.CompressConfig
 import com.example.data.CompressSourceInfo
 import com.example.data.CompressUiState
@@ -16,9 +18,13 @@ import com.example.data.ExportConfig
 import com.example.data.ExportHistoryItem
 import com.example.data.ExportUiState
 import com.example.data.VideoProject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 enum class BackgroundTaskKind(val extraValue: String) {
     EXPORT("export"),
@@ -47,11 +53,18 @@ sealed interface PendingJobRequest {
 }
 
 /**
- * Application-scoped state bridge between MediaProcessingService and Compose UI/ViewModel.
- * Ensures video merging and compression keep running seamlessly when the user leaves the app
- * or turns off the screen, while keeping live UI progress and notifications perfectly in sync.
+ * Application-scoped coordinator for video merging and compression.
+ * Runs inside MediaProcessingService (Foreground Service) when permitted by the OS,
+ * and seamlessly falls back to an app-scoped runner if any device/ROM blocks foreground
+ * service promotion — preventing crashes on every Android version (API 24-37+).
  */
+@UnstableApi
 object BackgroundProcessingManager {
+
+    private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    @Volatile
+    private var sharedEngine: VideoExportEngine? = null
 
     private val _exportState = MutableStateFlow<ExportUiState>(ExportUiState.Idle)
     val exportState: StateFlow<ExportUiState> = _exportState.asStateFlow()
@@ -65,6 +78,19 @@ object BackgroundProcessingManager {
     @Volatile
     private var pendingRequest: PendingJobRequest? = null
 
+    @Volatile
+    private var runningJobToken: Long = 0L
+
+    private var lastNotifyTimeMs = 0L
+    private var lastNotifyPercent = -1
+    private var lastNotifyStage = ""
+
+    private fun getOrCreateEngine(context: Context): VideoExportEngine {
+        return sharedEngine ?: synchronized(this) {
+            sharedEngine ?: VideoExportEngine(context.applicationContext).also { sharedEngine = it }
+        }
+    }
+
     fun consumePendingRequest(): PendingJobRequest? {
         val req = pendingRequest
         pendingRequest = null
@@ -74,7 +100,9 @@ object BackgroundProcessingManager {
     fun isBusy(): Boolean = _activeTask.value != null
 
     fun hasNotificationPermission(context: Context): Boolean {
-        val managerEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        val managerEnabled = runCatching {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }.getOrDefault(false)
         if (!managerEnabled) return false
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
@@ -117,28 +145,17 @@ object BackgroundProcessingManager {
         if (isBusy()) return false
         val appContext = context.applicationContext
         val effectiveProject = if (overrideConfig != null) project.copy(exportConfig = overrideConfig) else project
-        pendingRequest = PendingJobRequest.ExportJob(effectiveProject, overrideConfig)
-        _exportState.value = ExportUiState.Running(1, "آماده‌سازی ادغام در پس‌زمینه…")
+        val request = PendingJobRequest.ExportJob(effectiveProject, overrideConfig)
+        pendingRequest = request
+        _exportState.value = ExportUiState.Running(1, "آماده‌سازی ادغام…")
         _activeTask.value = ActiveBackgroundTask(
             kind = BackgroundTaskKind.EXPORT,
             title = effectiveProject.title.ifBlank { "ادغام ویدیو" },
             progressPercent = 1,
-            stageTextFa = "آماده‌سازی ادغام در پس‌زمینه…"
+            stageTextFa = "آماده‌سازی ادغام…"
         )
-        return try {
-            val intent = Intent(appContext, MediaProcessingService::class.java).apply {
-                action = MediaProcessingService.ACTION_START_EXPORT
-            }
-            ContextCompat.startForegroundService(appContext, intent)
-            true
-        } catch (e: Exception) {
-            pendingRequest = null
-            _activeTask.value = null
-            _exportState.value = ExportUiState.Failed(
-                "امکان شروع سرویس پس‌زمینه وجود ندارد: ${e.localizedMessage ?: "خطای ناشناخته"}"
-            )
-            false
-        }
+        launchServiceOrFallback(appContext, MediaProcessingService.ACTION_START_EXPORT, request)
+        return true
     }
 
     fun startCompressJob(
@@ -149,40 +166,226 @@ object BackgroundProcessingManager {
         if (isBusy()) return false
         val appContext = context.applicationContext
         val estimatedBytes = config.estimateOutputSizeBytes(source)
-        pendingRequest = PendingJobRequest.CompressJob(source, config, estimatedBytes)
-        _compressState.value = CompressUiState.Running(1, "شروع فشرده‌سازی در پس‌زمینه…", 0)
+        val request = PendingJobRequest.CompressJob(source, config, estimatedBytes)
+        pendingRequest = request
+        _compressState.value = CompressUiState.Running(1, "شروع فشرده‌سازی ویدیو…", 0)
         _activeTask.value = ActiveBackgroundTask(
             kind = BackgroundTaskKind.COMPRESS,
             title = source.displayName.ifBlank { "کاهش حجم ویدیو" },
             progressPercent = 1,
-            stageTextFa = "شروع فشرده‌سازی در پس‌زمینه…"
+            stageTextFa = "شروع فشرده‌سازی ویدیو…"
         )
-        return try {
+        launchServiceOrFallback(appContext, MediaProcessingService.ACTION_START_COMPRESS, request)
+        return true
+    }
+
+    private fun launchServiceOrFallback(
+        appContext: Context,
+        action: String,
+        fallbackRequest: PendingJobRequest
+    ) {
+        val startedService = try {
             val intent = Intent(appContext, MediaProcessingService::class.java).apply {
-                action = MediaProcessingService.ACTION_START_COMPRESS
+                this.action = action
             }
             ContextCompat.startForegroundService(appContext, intent)
             true
-        } catch (e: Exception) {
-            pendingRequest = null
-            _activeTask.value = null
-            _compressState.value = CompressUiState.Failed(
-                "امکان شروع سرویس پس‌زمینه وجود ندارد: ${e.localizedMessage ?: "خطای ناشناخته"}"
-            )
+        } catch (_: Throwable) {
             false
+        }
+
+        if (!startedService) {
+            val req = consumePendingRequest() ?: fallbackRequest
+            runJob(appContext, req, notifyProgressDirectly = true, onFinished = {
+                ProcessingNotifications.cancelProgress(appContext)
+            })
+        }
+    }
+
+    internal fun runJob(
+        appContext: Context,
+        request: PendingJobRequest,
+        notifyProgressDirectly: Boolean,
+        onFinished: () -> Unit
+    ) {
+        val token = ++runningJobToken
+        resetThrottle()
+        val engine = getOrCreateEngine(appContext)
+        val repository = (appContext as KadroApp).repository
+
+        when (request) {
+            is PendingJobRequest.ExportJob -> {
+                val project = request.project
+                val title = project.title.ifBlank { "ادغام ویدیو" }
+                engine.startExport(
+                    project = project,
+                    overrideConfig = request.overrideConfig,
+                    onProgress = { pct, stage ->
+                        if (token != runningJobToken) return@startExport
+                        updateExportProgress(title, pct, stage)
+                        if (notifyProgressDirectly) {
+                            maybeNotifyProgress(appContext, "در حال ادغام: $title", stage, pct, BackgroundTaskKind.EXPORT)
+                        }
+                    },
+                    onSuccess = { item, file, fastMerged ->
+                        if (token != runningJobToken) return@startExport
+                        managerScope.launch {
+                            if (notifyProgressDirectly) {
+                                maybeNotifyProgress(
+                                    appContext,
+                                    "در حال ذخیره: $title",
+                                    "ذخیره در گالری…",
+                                    99,
+                                    BackgroundTaskKind.EXPORT,
+                                    force = true
+                                )
+                            }
+                            val savedUri = VideoExportEngine.saveVideoToGallery(appContext, file, item.projectTitle)
+                            val finalized = item.copy(galleryUri = savedUri?.toString())
+                            repository.recordExport(finalized)
+                            if (token != runningJobToken) return@launch
+                            updateExportSuccess(finalized, savedUri != null, fastMerged)
+                            onFinished()
+                            val sizeText = ProcessingNotifications.formatBytesCompact(finalized.fileSizeBytes)
+                            val summary = if (savedUri != null) {
+                                "${finalized.projectTitle} • $sizeText • ذخیره در گالری شد"
+                            } else {
+                                "${finalized.projectTitle} • $sizeText • آماده پخش و اشتراک‌گذاری"
+                            }
+                            ProcessingNotifications.postResultNotification(
+                                context = appContext,
+                                title = if (fastMerged) "ادغام سریع انجام شد" else "ادغام ویدیو تمام شد",
+                                body = summary,
+                                kind = BackgroundTaskKind.EXPORT,
+                                isError = false
+                            )
+                        }
+                    },
+                    onError = { message ->
+                        if (token != runningJobToken) return@startExport
+                        updateExportError(message)
+                        onFinished()
+                        ProcessingNotifications.postResultNotification(
+                            context = appContext,
+                            title = "خطا در ادغام ویدیو",
+                            body = message,
+                            kind = BackgroundTaskKind.EXPORT,
+                            isError = true
+                        )
+                    }
+                )
+            }
+
+            is PendingJobRequest.CompressJob -> {
+                val source = request.source
+                val title = source.displayName.ifBlank { "کاهش حجم ویدیو" }
+                engine.startCompression(
+                    source = source,
+                    config = request.config,
+                    onProgress = { pct, stage, elapsed ->
+                        if (token != runningJobToken) return@startCompression
+                        updateCompressProgress(title, pct, stage, elapsed)
+                        if (notifyProgressDirectly) {
+                            maybeNotifyProgress(appContext, "در حال کاهش حجم: $title", stage, pct, BackgroundTaskKind.COMPRESS)
+                        }
+                    },
+                    onSuccess = { item, file ->
+                        if (token != runningJobToken) return@startCompression
+                        managerScope.launch {
+                            if (notifyProgressDirectly) {
+                                maybeNotifyProgress(
+                                    appContext,
+                                    "در حال ذخیره: $title",
+                                    "ذخیره در گالری…",
+                                    99,
+                                    BackgroundTaskKind.COMPRESS,
+                                    force = true
+                                )
+                            }
+                            val savedUri = VideoExportEngine.saveVideoToGallery(appContext, file, item.projectTitle)
+                            val finalized = item.copy(galleryUri = savedUri?.toString())
+                            repository.recordExport(finalized)
+                            if (token != runningJobToken) return@launch
+                            updateCompressSuccess(finalized, source.fileSizeBytes, request.estimatedSizeBytes, savedUri != null)
+                            onFinished()
+                            val before = ProcessingNotifications.formatBytesCompact(source.fileSizeBytes)
+                            val after = ProcessingNotifications.formatBytesCompact(finalized.fileSizeBytes)
+                            val savedNote = if (savedUri != null) " • در گالری ذخیره شد" else ""
+                            ProcessingNotifications.postResultNotification(
+                                context = appContext,
+                                title = "کاهش حجم ویدیو تمام شد",
+                                body = "$title: از $before به $after$savedNote",
+                                kind = BackgroundTaskKind.COMPRESS,
+                                isError = false
+                            )
+                        }
+                    },
+                    onError = { message ->
+                        if (token != runningJobToken) return@startCompression
+                        updateCompressError(message)
+                        onFinished()
+                        ProcessingNotifications.postResultNotification(
+                            context = appContext,
+                            title = "خطا در کاهش حجم ویدیو",
+                            body = message,
+                            kind = BackgroundTaskKind.COMPRESS,
+                            isError = true
+                        )
+                    }
+                )
+            }
         }
     }
 
     fun cancelActiveTask(context: Context) {
-        val active = _activeTask.value
         val appContext = context.applicationContext
-        if (active != null) {
+        runningJobToken++
+        pendingRequest = null
+        sharedEngine?.cancel()
+        clearActiveTaskAndResetRunning()
+        ProcessingNotifications.cancelProgress(appContext)
+        runCatching {
             val intent = Intent(appContext, MediaProcessingService::class.java).apply {
                 action = MediaProcessingService.ACTION_CANCEL
             }
-            runCatching { appContext.startService(intent) }
+            appContext.startService(intent)
         }
-        clearActiveTaskAndResetRunning()
+    }
+
+    internal fun cancelDueToTimeout() {
+        val active = _activeTask.value ?: return
+        runningJobToken++
+        sharedEngine?.cancel()
+        val msg = "زمان مجاز پردازش در پس‌زمینه به پایان رسید. لطفاً دوباره تلاش کنید."
+        if (active.kind == BackgroundTaskKind.EXPORT) {
+            updateExportError(msg)
+        } else {
+            updateCompressError(msg)
+        }
+    }
+
+    private fun maybeNotifyProgress(
+        context: Context,
+        title: String,
+        stage: String,
+        percent: Int,
+        kind: BackgroundTaskKind,
+        force: Boolean = false
+    ) {
+        val now = System.currentTimeMillis()
+        val safePct = percent.coerceIn(0, 99)
+        if (!force && safePct == lastNotifyPercent && stage == lastNotifyStage) return
+        if (!force && now - lastNotifyTimeMs < 450L && safePct - lastNotifyPercent < 3) return
+        lastNotifyTimeMs = now
+        lastNotifyPercent = safePct
+        lastNotifyStage = stage
+        ProcessingNotifications.notifyProgress(context, title, stage, safePct, kind)
+    }
+
+    private fun resetThrottle() {
+        lastNotifyTimeMs = 0L
+        lastNotifyPercent = -1
+        lastNotifyStage = ""
     }
 
     internal fun clearActiveTaskAndResetRunning() {
